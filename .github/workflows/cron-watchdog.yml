@@ -1,0 +1,30 @@
+name: Cron watchdog
+# GitHub Actions 免费版 schedule 会漂移数小时甚至整体丢失（实测：本仓库周五 cron 晚 4-7 小时触发、
+# 周一 cron 直接未触发）。本工作流在主 cron（30 10 * * 1-5）之后 75 分钟检查：
+# 若当天（Asia/Shanghai 时区）track-record 尚无任何运行，则自动补触发一次 asia 会话。
+# 与主 cron 撞车时的安全性由 track-record 自带的 concurrency 串行锁 + (trade_date, channel) 推送去重双锁保证。
+on:
+  schedule:
+    - cron: "45 11 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch track-record if it has not run today
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          today=$(TZ=Asia/Shanghai date +%F)
+          n=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow track-record.yml --created ">=$today" --limit 1 --json databaseId --jq 'length')
+          if [ "$n" = "0" ]; then
+            gh workflow run track-record.yml --repo "$GITHUB_REPOSITORY" --ref main -f session=asia
+            echo "backup dispatched: track-record had not run today ($today)"
+          else
+            echo "track-record already ran today ($today), nothing to do"
+          fi
